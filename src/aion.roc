@@ -5,6 +5,7 @@ app [main!] {
 
 import pf.Cmd
 import pf.Duration
+import pf.Monotonic
 import pf.Env
 import pf.OsStr
 import pf.Path
@@ -28,6 +29,7 @@ usage = Str.join_with(
 		"  aion customer machine new <slug> <machine> [--dry-run]",
 		"  aion customer machine install <slug> <machine> [--to <host[:port]>]",
 		"  aion customer machine destroy <slug> <machine>",
+		"  aion customer restore <slug> <machine> [--dry-run]   a lost box, from its backup",
 		"  aion resources          aion-tagged Vultr instances (read-only)",
 		"",
 		"`machine new` creates a stock Ubuntu instance at once, bills from then on,",
@@ -248,14 +250,19 @@ wait_for_ssh! = |target, attempt| {
 	}
 }
 
-# Waits, up to 5 minutes, for the installed box on the tailnet, trusting
-# only the host key kai placed, as kai's own commands do.
-wait_for_tailnet! = |directory, machine, host, attempt| {
+# ssh's options for an installed box, trusting only the host key kai
+# placed, as kai's own commands do.
+box_ssh_options! = |directory, machine| {
 	public = Path.read_utf8!(Path.join(directory, "secrets/hosts/${machine}.pub"))?
 	known_hosts = Path.join(directory, ".kai/aion-known-hosts")
 	Path.write_utf8!(known_hosts, "${machine} ${Str.join_with(public.trim().split_on(" ").take_first(2), " ")}\n")?
+	Ok(["-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "-o", "UserKnownHostsFile=${Path.display(known_hosts)}", "-o", "GlobalKnownHostsFile=/dev/null", "-o", "StrictHostKeyChecking=yes", "-o", "HostKeyAlias=${machine}", "-o", "LogLevel=ERROR"])
+}
+
+# Waits, up to 5 minutes, for the installed box on the tailnet.
+wait_for_tailnet! = |directory, machine, host, attempt| {
 	probe = Cmd.new(OsStr.from_str("ssh"))
-		.args(strs(["-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "-o", "UserKnownHostsFile=${Path.display(known_hosts)}", "-o", "GlobalKnownHostsFile=/dev/null", "-o", "StrictHostKeyChecking=yes", "-o", "HostKeyAlias=${machine}", "-o", "LogLevel=ERROR", "root@${host}", "true"]))
+		.args(strs(box_ssh_options!(directory, machine)?.concat(["root@${host}", "true"])))
 		.run!()
 	ready = match probe {
 		Ok(ran) => ran.status == Exited(0)
@@ -391,6 +398,82 @@ install! = |slug, machine, target| {
 	)
 }
 
+# Whether the tailscale-authkey secret is new since `machine` was last
+# installed, by git: changed and not yet committed, or committed after the
+# last commit of aion/machines/<machine>.json. The key that installed a box
+# joined once and joins nothing again.
+authkey_renewed! = |directory, machine| {
+	key = "secrets/${machine}/tailscale-authkey.age"
+	git = |argv| Cmd.new(OsStr.from_str("git")).args(strs(argv)).cwd(directory)
+	if !(git(["status", "--porcelain", "--", key]).capture!()?.trim().is_empty()) {
+		return Ok(Bool.True)
+	}
+	installed = git(["log", "-1", "--diff-filter=AM", "--format=%H", "--", "aion/machines/${machine}.json"]).capture!()?.trim()
+	set = git(["log", "-1", "--format=%H", "--", key]).capture!()?.trim()
+	if installed.is_empty() or set.is_empty() {
+		return Ok(Bool.True)
+	}
+	Ok(git(["merge-base", "--is-ancestor", set, installed]).run!()?.status != Exited(0))
+}
+
+# "12m 5s", for an operator timing a restore.
+minutes = |duration| {
+	seconds = Duration.to_seconds(duration)
+	"${U64.to_str(seconds // 60)}m ${U64.to_str(seconds % 60)}s"
+}
+
+# Rebuilds a lost box: a new instance installed as `machine new` does, with
+# the same host key and secrets, then kai-box-restore puts the latest of
+# the box's own backups back, with the box's own secrets.
+restore! = |slug, machine, dry_run| {
+	check_machine_name(slug, machine)?
+	directory = customer_directory!(slug)?
+	if Path.exists!(Customer.machine_path(directory, machine))? {
+		return Err(MachineExists("aion/machines/${machine}.json says the old instance exists; `aion customer machine destroy ${slug} ${machine}` first, or delete the file if Vultr no longer has it"))
+	}
+	if !authkey_renewed!(directory, machine)? {
+		return Err(UsedAuthKey("the tailscale-authkey secret is the one ${machine} was installed with, which joins only once; make a new pre-approved key tagged tag:kai-box and set it with `kai secret set ${machine} tailscale-authkey` in ${Path.display(directory)}"))
+	}
+	host = "${host_name(slug, machine)}.${Customer.tailnet!(directory)?}"
+	restore_argv = ["root@${host}", "kai-box-restore", "latest"]
+	if !dry_run {
+		_ = check_tailnet!(directory)?
+		status = Cmd.new(OsStr.from_str("tailscale")).args(strs(["status", "--json"])).capture!() ?? ""
+		if status.contains("\"DNSName\": \"${host}.\"") {
+			return Err(OldDeviceOnTailnet("remove the dead ${host_name(slug, machine)} from the customer's tailnet in its admin console (Machines), or the new box joins as ${host_name(slug, machine)}-1"))
+		}
+	}
+	started = Monotonic.now!()
+	machine_new!(slug, machine, dry_run)?
+	if dry_run {
+		return Stdout.line!(
+			Str.join_with(
+				[
+					"Before the real run, remove the dead ${host_name(slug, machine)} from the customer's tailnet in its admin console.",
+					"After the install, restore would run: ssh ${Str.join_with(restore_argv, " ")}",
+				],
+				"\n",
+			),
+		)
+	}
+	Stdout.line!(Ansi.heading("Restoring the latest backup on ${host}"))?
+	restored = Cmd.new(OsStr.from_str("ssh")).args(strs(box_ssh_options!(directory, machine)?.concat(restore_argv))).inherit_stdio().call!()
+	if restored.is_err() {
+		_ = Stdout.line!(Ansi.red("The restore failed on the installed box. Retry with `ssh ${Str.join_with(restore_argv, " ")}`.")) ?? {}
+		return Err(RestoreFailed(host))
+	}
+	Stdout.line!(
+		Str.join_with(
+			[
+				Ansi.green("Restored ${slug}'s ${machine} in ${minutes(Monotonic.elapsed!(started))}"),
+				"  ssh root@${host} kai-box-status     its services, backups and problems",
+				"  commit ${Path.display(directory)}: aion/ records the new instance",
+			],
+			"\n",
+		),
+	)
+}
+
 destroy! = |slug, machine| {
 	directory = customer_directory!(slug)?
 	state = Customer.read_machine!(directory, machine)?
@@ -425,6 +508,8 @@ main! = |args| {
 		["customer", "machine", "install", slug, machine] => install!(slug, machine, "")
 		["customer", "machine", "install", slug, machine, "--to", target] => install!(slug, machine, target)
 		["customer", "machine", "destroy", slug, machine] => destroy!(slug, machine)
+		["customer", "restore", slug, machine] => restore!(slug, machine, Bool.False)
+		["customer", "restore", slug, machine, "--dry-run"] => restore!(slug, machine, Bool.True)
 		["resources"] => resources!()
 		_ => Stdout.line!(usage)
 	}
