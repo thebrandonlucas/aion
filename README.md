@@ -11,18 +11,23 @@ kai is missing.
 
 ## Operator setup
 
-1. Nix with flakes. Put kai 0.0.13, the release aion runs, and aion on
-   PATH through your Nix profile, from this checkout:
+1. Nix with flakes, and aion and kai on PATH. aion is one static x86_64
+   Linux binary from the release; kai is 0.0.13, the release aion runs
+   (pinned below by its commit), in your Nix profile:
 
    ```sh
+   mkdir -p ~/.local/bin
+   curl -fL -o ~/.local/bin/aion https://github.com/thebrandonlucas/aion/releases/download/v0.3.0/aion-x86_64-linux
+   chmod +x ~/.local/bin/aion
    nix profile add github:thebrandonlucas/kai/9b0174df172041f00acb5d5387c65af96cd9950a
-   heavy kai run install     # builds ./aion and replaces the profile's aion
    ```
 
-   Run `heavy kai run install` again after pulling. aion runs kai with `nix
-   run` at that release (or `AION_KAI`). `kai run dev -- <args>` runs aion
-   unoptimized. restic and age are on the boxes; to use them here, `nix
-   shell nixpkgs#restic nixpkgs#age`.
+   If `~/.local/bin` is not on PATH, add `export PATH="$HOME/.local/bin:$PATH"`
+   to your shell's profile. aion runs kai with `nix run` at that same
+   commit (or `AION_KAI`). From a checkout, `heavy kai run build` builds
+   `./aion`, `heavy kai run install` puts it in your Nix profile instead,
+   and `kai run dev -- <args>` runs it unoptimized. restic and age are on
+   the boxes; to use them here, `nix shell nixpkgs#restic nixpkgs#age`.
 2. A Vultr API key in `.env` as `VULTR_API_KEY=...`. Use a Vultr sub-user
    that may only manage servers, and restrict its key to your IP addresses.
    aion reads `.env` in the current directory, so run it in this checkout
