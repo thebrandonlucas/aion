@@ -13,6 +13,8 @@ import pf.Random
 import pf.Stdout
 
 import Ansi
+import KaiBox
+import Config
 import Customer
 import Launch
 import SshKey
@@ -66,7 +68,7 @@ valid_name = |name| {
 		and bytes.all(|byte| is_name_byte(byte) or byte == '-')
 }
 
-env_or! = |name, fallback| Env.var_str!(OsStr.from_str(name)) ?? fallback
+env_or! = |name, fallback| Config.get!(name, fallback)
 
 read_key! = |path| SshKey.canonical(Path.read_utf8!(path)?)
 
@@ -93,43 +95,100 @@ show_argv = |argv| Str.join_with(["kai"].concat(argv), " ")
 
 strs = |values| values.map(OsStr.from_str)
 
-# A KEY=value line of the ignored .env, without quotes.
-dotenv_value! = |name| {
-	lines = (Path.read_utf8!(Path.utf8(".env")) ?? "").split_on("\n")
-	match lines.keep_if(|line| line.starts_with("${name}=")) {
-		[line] => Ok(line.drop_prefix("${name}=").trim().drop_prefix("\"").drop_suffix("\""))
-		_ => Err(MissingSetting("set ${name}, in the environment or .env"))
-	}
-}
-
-# The API key from the environment, or else from .env. It is only ever sent
-# in the Authorization header.
+# The API key from the environment, or else from AION_VULTR_FILE. It is
+# only ever sent in the Authorization header.
 auth! = || {
-	token = Env.var_str!(OsStr.from_str("VULTR_API_KEY")) ?? dotenv_value!("VULTR_API_KEY")?
+	token = Config.credential!("VULTR_API_KEY", "AION_VULTR_FILE", "vultr.env")?
 	Ok({ url: env_or!("AION_VULTR_URL", VultrApi.default_url), token })
 }
 
 # The operator's public key: the one the instance is created with for
 # nixos-anywhere, root's on the box, and its first Operator.
-operator_key! = || {
-	home = Env.var_str!(OsStr.from_str("HOME"))?
-	read_key!(Path.utf8(env_or!("AION_OPERATOR_KEY", "${home}/.ssh/id_ed25519.pub")))
-}
+operator_key! = || read_key!(Path.utf8(Config.expand!(env_or!("AION_OPERATOR_KEY", "~/.ssh/id_ed25519.pub"))))
 
 # The offline recovery key's age recipient, every box's second Operator, so
 # its host key and secrets outlive the loss of the operator's own key.
 recovery_recipient! = || {
-	recipient = Env.var_str!(OsStr.from_str("AION_RECOVERY_RECIPIENT")) ?? dotenv_value!("AION_RECOVERY_RECIPIENT")?
+	recipient = env_or!("AION_RECOVERY_RECIPIENT", "")
 	if recipient.starts_with("age1") and !recipient.contains(" ") {
 		Ok(recipient)
 	} else {
-		Err(InvalidRecoveryRecipient("AION_RECOVERY_RECIPIENT must be one age1... recipient, from age-keygen run offline"))
+		Err(InvalidRecoveryRecipient("AION_RECOVERY_RECIPIENT must be one age1... recipient; `aion init` makes one"))
 	}
 }
 
-clients_root! = || {
-	home = Env.var_str!(OsStr.from_str("HOME"))?
-	Ok(Path.utf8(env_or!("AION_CLIENTS", "${home}/clients")))
+clients_root! = || Ok(Path.utf8(Config.expand!(env_or!("AION_CLIENTS", "~/clients"))))
+
+# A new offline recovery key: its private key is printed once, to be kept
+# on paper and nowhere else, and only its recipient is kept.
+new_recovery_key! = || {
+	made = Cmd.new(OsStr.from_str("nix")).args(strs(["shell", "nixpkgs#age", "-c", "age-keygen"])).capture!()?
+	secret = made.split_on("\n").keep_if(|line| line.starts_with("AGE-SECRET-KEY-"))
+	recipient = made.split_on("\n").keep_oks(|line| if (line.starts_with("# public key: ")) Ok(line.drop_prefix("# public key: ").trim()) else Err(NotIt))
+	match (secret, recipient) {
+		([key], [public]) => {
+			Stdout.line!(
+				Str.join_with(
+					[
+						Ansi.yellow("The recovery key, shown once. Write it on paper and keep it offline; aion keeps only its recipient:"),
+						"  ${key}",
+					],
+					"\n",
+				),
+			)?
+			Ok(public)
+		}
+		_ => Err(RecoveryKeyFailed)
+	}
+}
+
+credential_files = [
+	("AION_VULTR_FILE", "vultr.env", "VULTR_API_KEY=... (a sub-user's key, limited to your IP addresses)"),
+	("AION_B2_FILE", "b2.env", "B2_S3_ENDPOINT=, B2_BUCKET=, B2_KEY_ID=, B2_APP_KEY= (a key for the backups bucket alone)"),
+	("AION_TAILSCALE_FILE", "tailscale-oauth", "TS_OAUTH_CLIENT_ID=, TS_OAUTH_CLIENT_SECRET= (an OAuth client with auth_keys and devices:core, tag:kai-box)"),
+]
+
+# Writes ~/.config/aion/config with every setting in effect now, from the
+# environment, an earlier config or the default, making the recovery key
+# if there is none, and says which credential files are missing.
+init! = || {
+	recipient = match recovery_recipient!() {
+		Ok(found) => found
+		Err(_) => new_recovery_key!()?
+	}
+	directory = Path.display(Config.directory!())
+	var $file_settings = []
+	for (setting, file, _) in credential_files {
+		$file_settings = $file_settings.append((setting, env_or!(setting, "${directory}/${file}")))
+	}
+	file_settings = $file_settings
+	Config.write!(
+		[
+			("AION_CLIENTS", env_or!("AION_CLIENTS", "~/clients")),
+			("AION_TEMPLATE", env_or!("AION_TEMPLATE", KaiBox.default_template)),
+			("AION_PLAN", env_or!("AION_PLAN", Vultr.default_plan)),
+			("AION_REGION", env_or!("AION_REGION", Vultr.default_region)),
+			("AION_OPERATOR_KEY", env_or!("AION_OPERATOR_KEY", "~/.ssh/id_ed25519.pub")),
+			("AION_RECOVERY_RECIPIENT", recipient),
+			("AION_ANTHROPIC_FILE", env_or!("AION_ANTHROPIC_FILE", "")),
+		]
+			.concat(file_settings),
+	)?
+	# A Vultr key given in the environment is kept in its file.
+	vultr_file = Config.expand!(env_or!("AION_VULTR_FILE", "${directory}/vultr.env"))
+	vultr_key = Config.env!("VULTR_API_KEY")
+	if !vultr_key.is_empty() and !(Path.exists!(Path.utf8(vultr_file))?) {
+		Config.write_private!(vultr_file, "VULTR_API_KEY=${vultr_key}\n")?
+	}
+	_ = operator_key!()?
+	Stdout.line!(Ansi.green("Wrote ${Path.display(Config.file!())}"))?
+	for (setting, file, contents) in credential_files {
+		path = Config.expand!(env_or!(setting, "${directory}/${file}"))
+		line = if (Path.exists!(Path.utf8(path))?) "  ok       ${path}" else Ansi.yellow("  missing  ${path}: ${contents}, chmod 600")
+		Stdout.line!(line)?
+	}
+	anthropic = env_or!("AION_ANTHROPIC_FILE", "")
+	Stdout.line!(if (anthropic.is_empty()) "  customer new asks for each customer's Anthropic key (or set AION_ANTHROPIC_FILE)" else "  Anthropic key from ${anthropic}")
 }
 
 customer_new! = |slug, tailnet| {
@@ -143,8 +202,9 @@ customer_new! = |slug, tailnet| {
 	if Path.exists!(directory)? {
 		return Err(CustomerExists(Path.display(directory)))
 	}
-	skeleton = Path.utf8(env_or!("AION_TEMPLATE", "../kai-box-template/client"))
-	Customer.create!(skeleton, directory, { name: slug, root_keys: [operator], operators: [operator, recovery], tailnet })?
+	skeleton = Customer.skeleton!(env_or!("AION_TEMPLATE", KaiBox.default_template), Config.expand!)?
+	Customer.create!(skeleton.path, directory, { name: slug, root_keys: [operator], operators: [operator, recovery], tailnet })?
+	Customer.pin_template!(directory, skeleton.source, skeleton.rev)?
 	initialized = Cmd.new(OsStr.from_str("git")).args(strs(["init", "--quiet"])).cwd(directory).inherit_stdio().call!()
 	if initialized.is_err() {
 		return Err(GitInitFailed(Path.display(directory)))
@@ -502,6 +562,7 @@ main! = |args| {
 	match arguments {
 		["customer", "new", slug] => customer_new!(slug, "")
 		["customer", "new", slug, "--tailnet", tailnet] => customer_new!(slug, tailnet)
+		["init"] => init!()
 		["customer", "list"] => customer_list!()
 		["customer", "machine", "new", slug, machine] => machine_new!(slug, machine, Bool.False)
 		["customer", "machine", "new", slug, machine, "--dry-run"] => machine_new!(slug, machine, Bool.True)

@@ -2,6 +2,8 @@
 # project copied from kai-box's client skeleton, with the aion/ files its
 # Kaifile reads and a record of each machine aion created for it. After
 # that it is an ordinary kai project; aion never writes Nix or Roc.
+import pf.Cmd
+import pf.OsStr
 import pf.Path
 
 Customer := [].{
@@ -27,9 +29,43 @@ Customer := [].{
 
 	# Copies `skeleton` to `directory`, which must not exist, and writes the
 	# aion/ files.
+	# The skeleton to copy for `template`: a flake reference to a commit,
+	# such as github:owner/kai-box/<rev>, whose client/ directory nix
+	# fetches, or a local client directory, for trying a change. `pin` is
+	# the reference's commit, which the new Kaifile's Input then names.
+	skeleton! = |template, expand!| {
+		if template.starts_with("/") or template.starts_with("~/") or template.starts_with(".") {
+			return Ok({ path: Path.utf8(expand!(template)), source: "", rev: "" })
+		}
+		fetched : Try({ storePath : Str, locked : { rev : Str } }, _)
+		fetched = Json.parse(Cmd.new(OsStr.from_str("nix")).args(["flake", "prefetch", "--json", template].map(OsStr.from_str)).capture!()?)
+		match fetched {
+			Ok(f) if !f.locked.rev.is_empty() and template.ends_with("/${f.locked.rev}") =>
+				Ok({ path: Path.join(Path.utf8(f.storePath), "client"), source: template.drop_suffix("/${f.locked.rev}"), rev: f.locked.rev })
+			_ => Err(InvalidTemplate("AION_TEMPLATE must name a commit, such as github:thebrandonlucas/kai-box/<rev>, or a local client directory"))
+		}
+	}
+
+	# Pins the copied Kaifile's Input("kai-box", source) to `rev`, the
+	# commit its skeleton came from.
+	pin_template! = |directory, source, rev| {
+		if rev.is_empty() {
+			return Ok({})
+		}
+		kaifile = Path.join(directory, "Kaifile.roc")
+		text = Path.read_utf8!(kaifile)?
+		unpinned = "Input(\"kai-box\", \"${source}\")"
+		if !text.contains(unpinned) {
+			return Err(InvalidTemplate("the skeleton's Kaifile has no ${unpinned} to pin"))
+		}
+		Path.write_utf8!(kaifile, text.replace_each(unpinned, "Input(\"kai-box\", \"${source}/${rev}\")"))
+	}
+
 	create! : Path.Path, Path.Path, Inputs => Try({}, _)
 	create! = |skeleton, directory, inputs| {
 		Path.copy_dir!(skeleton, directory)?
+		# A skeleton from the Nix store is read-only.
+		_ = Cmd.new(OsStr.from_str("chmod")).args(["-R", "u+w", Path.display(directory)].map(OsStr.from_str)).run!()?
 		for relative in generated {
 			Path.delete_all!(Path.join(directory, relative)) ?? {}
 		}
