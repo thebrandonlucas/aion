@@ -78,17 +78,39 @@ release_kai = ["run", "github:thebrandonlucas/kai/9b0174df172041f00acb5d5387c65a
 
 # Runs kai in a customer's repository, showing its output: AION_KAI if set,
 # or else the release through nix.
-kai! = |directory, argv| {
+kai_command! = |directory, argv| {
 	kai = env_or!("AION_KAI", "")
-	command = if (kai.is_empty()) Cmd.new(OsStr.from_str("nix")).args(strs(release_kai.concat(argv))) else Cmd.new(Path.to_os_str(Path.absolute!(Path.utf8(kai))?)).args(strs(argv))
-	ran = command
-		.cwd(directory)
-		.inherit_stdio()
-		.call!()
-	match ran {
+	command = if (kai.is_empty()) Cmd.new(OsStr.from_str("nix")).args(strs(release_kai.concat(argv))) else Cmd.new(Path.to_os_str(Path.absolute!(Path.utf8(Config.expand!(kai)))?)).args(strs(argv))
+	Ok(command.cwd(directory))
+}
+
+kai! = |directory, argv|
+	match kai_command!(directory, argv)?.inherit_stdio().call!() {
 		Ok(_) => Ok({})
 		Err(_) => Err(KaiFailed(Str.join_with(argv, " ")))
 	}
+
+# Sets the machine's secret `name` to `value`, given on standard input.
+set_secret! = |directory, name, value| {
+	ran = kai_command!(directory, ["secret", "set", KaiBox.machine, name])?.stdin(Bytes(value.to_utf8())).run!()?
+	if ran.status != Exited(0) {
+		_ = Stdout.line!(Str.from_utf8_lossy(ran.stderr_bytes)) ?? {}
+		return Err(KaiFailed("secret set ${KaiBox.machine} ${name}"))
+	}
+	Stdout.line!("  set ${name}")
+}
+
+git! = |directory, argv|
+	match Cmd.new(OsStr.from_str("git")).args(strs(argv)).cwd(directory).inherit_stdio().call!() {
+		Ok(_) => Ok({})
+		Err(_) => Err(GitFailed(Str.join_with(argv, " ")))
+	}
+
+# Commits everything in the customer's repository, if anything changed.
+commit! = |directory, message| {
+	git!(directory, ["add", "-A"])?
+	clean = Cmd.new(OsStr.from_str("git")).args(strs(["diff", "--cached", "--quiet"])).cwd(directory).run!()?.status == Exited(0)
+	if (clean) Ok({}) else git!(directory, ["commit", "--quiet", "-m", message])
 }
 
 show_argv = |argv| Str.join_with(["kai"].concat(argv), " ")
@@ -202,26 +224,36 @@ customer_new! = |slug, tailnet| {
 	if Path.exists!(directory)? {
 		return Err(CustomerExists(Path.display(directory)))
 	}
+	# Every credential the box's secrets need, before anything is made.
+	_ = KaiBox.restic_env!(slug)?
+	_ = KaiBox.tailscale!(slug)?
 	skeleton = Customer.skeleton!(env_or!("AION_TEMPLATE", KaiBox.default_template), Config.expand!)?
 	Customer.create!(skeleton.path, directory, { name: slug, root_keys: [operator], operators: [operator, recovery], tailnet })?
 	Customer.pin_template!(directory, skeleton.source, skeleton.rev)?
-	initialized = Cmd.new(OsStr.from_str("git")).args(strs(["init", "--quiet"])).cwd(directory).inherit_stdio().call!()
-	if initialized.is_err() {
-		return Err(GitInitFailed(Path.display(directory)))
+	git!(directory, ["init", "--quiet"])?
+	made = match make_customer_secrets!(slug, directory) {
+		Ok(kept) => kept
+		Err(error) => {
+			_ = Stdout.line!(Ansi.red("Setting the secrets failed; delete ${Path.display(directory)} and run `aion customer new` again.")) ?? {}
+			return Err(error)
+		}
 	}
-	tailnet_step = if (tailnet.is_empty()) ["  0. write the customer's tailnet, its MagicDNS suffix such as tail1234.ts.net, to aion/tailnet"] else []
+	commit!(directory, "Create ${slug} from kai-box ${skeleton.rev}")?
 	Stdout.line!(
 		Str.join_with(
-			[Ansi.green("Created customer ${slug} in ${Path.display(directory)}"), "Next, there:"]
-				.concat(tailnet_step)
-				.concat([
-					"  1. work through ONBOARDING.md: the tailnet, then each secret with `kai secret set box ...`",
-					"  2. kai update",
-					"  3. aion customer machine new ${slug} box",
-				]),
+			[Ansi.green("Created customer ${slug} in ${Path.display(directory)}, with every secret set"), Ansi.yellow("Keep these in your password manager; they are shown once:")]
+				.concat(made.map(|(label, value)| "  ${label}: ${value}"))
+				.concat(["Next: aion customer up ${slug}"]),
 			"\n",
 		),
 	)
+}
+
+# Locks the new repository's inputs, which `kai secret set` needs, then
+# makes and sets every secret its Kaifile declares.
+make_customer_secrets! = |slug, directory| {
+	kai!(directory, ["update"])?
+	KaiBox.make_secrets!(slug, directory, |name, value| set_secret!(directory, name, value))
 }
 
 customer_list! = || {
@@ -560,7 +592,7 @@ resources! = || {
 main! = |args| {
 	arguments = args.map(OsStr.display)
 	match arguments {
-		["customer", "new", slug] => customer_new!(slug, "")
+		["customer", "new", slug] => Err(NoTailnet("name the customer's tailnet: aion customer new ${slug} --tailnet <magicdns-suffix>"))
 		["customer", "new", slug, "--tailnet", tailnet] => customer_new!(slug, tailnet)
 		["init"] => init!()
 		["customer", "list"] => customer_list!()
