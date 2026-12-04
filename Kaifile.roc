@@ -14,6 +14,21 @@ import std.Std
 
 build = ["roc", "build", "src/aion.roc", "--opt=size", "--output=aion"]
 
+# Builds ./aion and puts it in the operator's Nix profile, on PATH, in
+# place of an earlier one. Arguments, such as `--profile <path>`, go to
+# `nix profile`.
+install = Str.join_with(
+	[
+		"set -eu",
+		Str.join_with(build, " "),
+		"rm -rf .aion/package && mkdir -p .aion/package/bin && cp aion .aion/package/bin/aion",
+		"package=$(nix store add --name aion .aion/package)",
+		"nix profile remove aion \"$@\" 2>/dev/null || true",
+		"nix profile add \"$package\" \"$@\"",
+	],
+	"\n",
+)
+
 roc = |tool| ["roc", "tools/${tool}/main.roc", "--"]
 
 # Ubuntu 24.04, the stock image aion creates instances from, for the test VM.
@@ -32,6 +47,7 @@ kaifile = Std.kaifile([
 	),
 	Environment("vm", [Overlays(["roc"]), Tools(["rocpkgs.nightly-2026-10-21-5349569", "qemu_kvm", "cloud-utils", "coreutils"])]),
 	Task("build", [Use("cli"), Run(build)]),
+	Task("install", [Use("cli"), Run(["sh", "-c", install, "install"])]),
 	Task("check", [Use("cli"), Run(["roc", "check", "src/aion.roc"])]),
 	# An unoptimized aion, for trying a change: `kai run dev customer list`.
 	Task("dev", [Use("cli"), Run(["roc", "src/aion.roc", "--"])]),
