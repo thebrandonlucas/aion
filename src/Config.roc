@@ -92,4 +92,11 @@ Config := [].{
 			.run!()?
 		if (ran.status == Exited(0)) Ok({}) else Err(CannotWrite(path))
 	}
+
+	# A line typed on the terminal without echo, such as a key to paste.
+	prompt_hidden! = |label| {
+		script = "printf '%s: ' \"$1\" >/dev/tty; stty -echo </dev/tty; IFS= read -r v </dev/tty; stty echo </dev/tty; printf '\\n' >/dev/tty; printf %s \"$v\""
+		typed = Cmd.new(OsStr.from_str("sh")).args(["-c", script, "sh", label].map(OsStr.from_str)).capture!()?
+		if (typed.trim().is_empty()) Err(NothingTyped(label)) else Ok(typed.trim())
+	}
 }
