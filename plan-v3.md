@@ -72,6 +72,9 @@ its host name on the tailnet.
    (`Customer.roc`, `aion customer new/list`).
 5. Added `aion customer machine new/install/destroy` and `aion resources`, and
    deleted the DigitalOcean client, profile, mock and the `web` recipe.
+6. Added `aion customer restore`: `machine new` with a new auth key, then
+   kai-box's `kai-box-restore latest` on the box (kai-box branch
+   `box-restore`, tested in its VM test), and `kai run install` for PATH.
 
 ## Next
 

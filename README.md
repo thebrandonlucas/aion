@@ -61,6 +61,28 @@ acme-hvac box` retries it.
 on a server aion did not create. That covers moving a box into the customer's
 own account, and testing on the local VM (`tools/vm`, at `127.0.0.1:2222`).
 
+## A lost box
+
+```console
+$ aion customer machine destroy acme-hvac box   # if Vultr still has it
+$ cd ~/clients/acme-hvac
+$ printf %s "$AUTH_KEY" | kai secret set box tailscale-authkey   # a new key
+$ aion customer restore acme-hvac box --dry-run
+$ aion customer restore acme-hvac box
+```
+
+Remove the dead `acme-hvac-box` from the customer's tailnet in its admin
+console first, or the new box joins as `acme-hvac-box-1`; aion refuses
+while it is listed. `restore` refuses while `aion/machines/box.json` names
+the old instance, and while the auth key is the one the box was installed
+with. Then it creates and installs the box as `machine new` does, with the
+same host key, so no secret needs rekeying, and runs `kai-box-restore
+latest` on it: kai-box's backup.nix stops the services that keep state,
+restores the latest snapshot from the box's own B2 repository with the
+box's own secrets, rebuilds databases from their dumps and starts the
+services again. Set `AION_PLAN` and `AION_REGION` if the old box had
+others than the defaults.
+
 ## Cost and secret safety
 
 - Each instance create sends exactly one POST, carrying a unique `aion-op-*`
