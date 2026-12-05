@@ -36,7 +36,7 @@ handle : State, Str, Str, Str, Bool -> (State, Reply)
 handle = |state, method, path, body, authorized| {
 	route = path.split_on("?").first() ?? path
 	next = "${U64.to_str(state.counter + 1)}"
-	if !authorized and route != "/api/v2/oauth/token" {
+	if !authorized and route != "/api/v2/oauth/token" and !route.starts_with("/mock/") {
 		return (state, { status: 401, body: "{\"error\":\"unauthorized\"}" })
 	}
 	if method == "GET" and route == "/v2/ssh-keys" {
@@ -57,7 +57,7 @@ handle = |state, method, path, body, authorized| {
 		match decoded {
 			Ok(asked) => {
 				instance = { id: "instance-${next}", label: asked.label, main_ip: "192.0.2.10", plan: asked.plan, region: asked.region, server_status: "ok", status: "active", tags: asked.tags }
-				({ ..state, instances: state.instances.append(instance), counter: state.counter + 1 }, json(202, { instance }))
+				({ ..state, instances: state.instances.append(instance), counter: state.counter + 1 }, json(202, { instance: instance }))
 			}
 			Err(_) => (state, { status: 400, body: "{}" })
 		}
@@ -67,7 +67,7 @@ handle = |state, method, path, body, authorized| {
 	} else if route.starts_with("/v2/instances/") {
 		id = route.drop_prefix("/v2/instances/")
 		match state.instances.keep_if(|i| i.id == id) {
-			[instance, ..] if method == "GET" => (state, json(200, { instance }))
+			[instance, ..] if method == "GET" => (state, json(200, { instance: instance }))
 			[_, ..] if method == "DELETE" => ({ ..state, instances: state.instances.drop_if(|i| i.id == id) }, { status: 204, body: "" })
 			_ => (state, missing)
 		}
