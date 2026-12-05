@@ -62,4 +62,6 @@ kaifile = Std.kaifile([
 	Build("ubuntu-image", [Use("vm"), Inputs(["ubuntu-noble"]), Run(["sh", "-c", "cp --no-preserve=mode \"$KAI_INPUTS/ubuntu-noble\" image.img"]), Output("image.img")]),
 	Task("vm-start", [Use("vm"), Run(roc("vm").concat(["start", ".aion/ubuntu-image"]))]),
 	Task("vm-stop", [Use("vm"), Run(roc("vm").concat(["stop"]))]),
+	# Stand-ins for the Vultr and Tailscale APIs on 127.0.0.1:8099; see tools/mock.
+	Task("mock", [Use("cli"), Run(roc("mock").concat(["8099"]))]),
 ])
