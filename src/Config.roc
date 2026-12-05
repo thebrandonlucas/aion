@@ -50,7 +50,7 @@ Config := [].{
 	# The setting `name`: the environment's, the config's, or `fallback`.
 	get! = |name, fallback| {
 		from_env = env!(name)
-		if (!from_env.is_empty()) {
+		if !from_env.is_empty() {
 			return from_env
 		}
 		lookup(saved!(), name) ?? fallback
@@ -62,7 +62,7 @@ Config := [].{
 	# printed.
 	credential! = |name, file_setting, default_file| {
 		from_env = env!(name)
-		if (!from_env.is_empty()) {
+		if !from_env.is_empty() {
 			return Ok(from_env)
 		}
 		path = expand!(get!(file_setting, Path.display(Path.join(directory!(), default_file))))

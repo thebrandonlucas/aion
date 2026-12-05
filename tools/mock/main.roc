@@ -17,9 +17,13 @@ import pf.Stdout
 import pf.Tcp
 
 Instance : { id : Str, label : Str, main_ip : Str, plan : Str, region : Str, server_status : Str, status : Str, tags : List(Str) }
+
 SshKey : { id : Str, name : Str, ssh_key : Str }
+
 Device : { id : Str, name : Str }
+
 State : { instances : List(Instance), keys : List(SshKey), devices : List(Device), counter : U64 }
+
 Reply : { status : U16, body : Str }
 
 meta = { links: { next: "" } }
