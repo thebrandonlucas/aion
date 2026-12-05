@@ -17,6 +17,7 @@ import KaiBox
 import Config
 import Customer
 import Launch
+import Liton
 import SshKey
 import Vultr
 import VultrApi
@@ -32,6 +33,7 @@ usage = Str.join_with(
 		"  aion customer check <slug>                 its health, backups and restore test",
 		"  aion customer down <slug>                  destroy it and remove its tailnet device",
 		"  aion customer restore <slug> [--dry-run]   a lost box, from its backup",
+		"  aion customer feedback <slug>              have your Liton follow its Feedback",
 		"  aion customer list",
 		"  aion resources                             aion-tagged Vultr instances (read-only)",
 		"",
@@ -54,6 +56,7 @@ usage = Str.join_with(
 		"  AION_B2_PREFIX           a path between the bucket and the slug, for rehearsals",
 		"  AION_TAILSCALE_FILE      TS_OAUTH_CLIENT_ID, TS_OAUTH_CLIENT_SECRET (tailscale-oauth)",
 		"  AION_ANTHROPIC_FILE      the boxes' Anthropic key (default: asked for)",
+		"  AION_LITON_FILE          LITON_URL, LITON_TOKEN of your Liton, for Feedback (liton)",
 		"  AION_KAI                 kai to run (default: the 0.0.13 release, through nix run)",
 		"  AION_CONFIG              another settings directory than ~/.config/aion",
 		"  AION_VULTR_URL, AION_TAILSCALE_URL   API base URLs, for tools/mock",
@@ -176,6 +179,7 @@ credential_files = [
 	("AION_VULTR_FILE", "vultr.env", "VULTR_API_KEY=... (a sub-user's key, limited to your IP addresses)"),
 	("AION_B2_FILE", "b2.env", "B2_S3_ENDPOINT=, B2_BUCKET=, B2_KEY_ID=, B2_APP_KEY= (a key for the backups bucket alone)"),
 	("AION_TAILSCALE_FILE", "tailscale-oauth", "TS_OAUTH_CLIENT_ID=, TS_OAUTH_CLIENT_SECRET= (an OAuth client with auth_keys and devices:core, tag:kai-box)"),
+	("AION_LITON_FILE", "liton", "LITON_URL=, LITON_TOKEN= (optional: your Liton, which follows each box's Feedback, and an operator's token there)"),
 ]
 
 # Writes ~/.config/aion/config with every setting in effect now, from the
@@ -556,8 +560,52 @@ up! = |slug, dry_run| {
 	trust_box!(box)?
 	commit!(box.directory, "Install the box")?
 	Stdout.line!(Ansi.green("${slug}'s box is up in ${minutes(Monotonic.elapsed!(started))}"))?
+	feedback_after!(slug)?
 	check!(slug)
 }
+
+# The operator's own Liton, from the `liton` credential file: its address
+# and an operator's token there.
+liton_auth! = || {
+	url = Config.credential!("LITON_URL", "AION_LITON_FILE", "liton")?
+	token = Config.credential!("LITON_TOKEN", "AION_LITON_FILE", "liton")?
+	Ok({ url: url.drop_suffix("/"), token })
+}
+
+# Has the operator's Liton follow the box's Feedback tickets, as the host
+# <slug>, unless it does already: a token of the box's `vendor` role,
+# which kai-box-vendor-token makes on the box, goes from ssh's output
+# straight to it, never printed.
+feedback! = |slug| {
+	box = box_of!(slug)?
+	auth = liton_auth!()?
+	target = "https://${box.fqdn}"
+	existing = Liton.host!(slug, auth)?
+	match existing {
+		Ok(host) if host.target == target and Liton.following(host) =>
+			return Stdout.line!("${auth.url} follows ${slug}'s Feedback already")
+		_ => {}
+	}
+	made = on_box!(box, "kai-box-vendor-token").map_err(|_| NoVendorToken("kai-box-vendor-token failed on root@${box.fqdn}; a box needs kai-box with it: `kai update kai-box` and `kai machine switch box`"))?
+	token = made.trim()
+	if token.is_empty() {
+		return Err(NoVendorToken("kai-box-vendor-token printed no token on root@${box.fqdn}"))
+	}
+	Liton.follow!({ name: slug, target, label: slug, password: token }, existing, auth)?
+	Stdout.line!(Ansi.green("${auth.url} follows ${slug}'s Feedback, as the host ${slug}"))
+}
+
+# After an install or a restore: hands the box's Feedback over when aion
+# knows the operator's Liton, and says how otherwise, failing nothing.
+feedback_after! = |slug|
+	match liton_auth!() {
+		Err(_) => Stdout.line!("  no Liton credential file: with LITON_URL and LITON_TOKEN there, `aion customer feedback ${slug}` hands its Feedback to your Liton")
+		Ok(_) =>
+			match feedback!(slug) {
+				Ok(_) => Ok({})
+				Err(problem) => Stdout.line!(Ansi.yellow("  ${slug}'s Feedback wasn't handed over (${Str.inspect(problem)}); retry with `aion customer feedback ${slug}`"))
+			}
+	}
 
 # Destroys the box's instance, removes its device from the tailnet and
 # commits.
@@ -595,6 +643,7 @@ restore! = |slug, dry_run| {
 	}
 	commit!(box.directory, "Restore the box from its backup")?
 	Stdout.line!(Ansi.green("Restored ${slug}'s box in ${minutes(Monotonic.elapsed!(started))}"))?
+	feedback_after!(slug)?
 	check!(slug)
 }
 
@@ -695,6 +744,7 @@ main! = |args| {
 		["customer", "up", slug] => up!(slug, Bool.False)
 		["customer", "up", slug, "--dry-run"] => up!(slug, Bool.True)
 		["customer", "check", slug] => check!(slug)
+		["customer", "feedback", slug] => feedback!(slug)
 		["customer", "down", slug] => down!(slug)
 		["customer", "restore", slug] => restore!(slug, Bool.False)
 		["customer", "restore", slug, "--dry-run"] => restore!(slug, Bool.True)

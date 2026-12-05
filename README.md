@@ -21,7 +21,7 @@ any directory. See `docs/v0.4.md`.
    ```sh
    nix profile add github:thebrandonlucas/kai/9b0174df172041f00acb5d5387c65af96cd9950a
    mkdir -p ~/.local/bin
-   curl -fL -o ~/.local/bin/aion https://github.com/thebrandonlucas/aion/releases/download/v0.4.0/aion-x86_64-linux
+   curl -fL -o ~/.local/bin/aion https://github.com/thebrandonlucas/aion/releases/download/v0.5.0/aion-x86_64-linux
    chmod +x ~/.local/bin/aion
    ```
 
@@ -44,6 +44,10 @@ any directory. See `docs/v0.4.md`.
      gets `tailscale-oauth-<slug>` beside it.
    - Optionally `AION_ANTHROPIC_FILE=<path>` in the config, a file holding
      the boxes' Anthropic key; without it `customer new` asks.
+   - Optionally `liton`: `LITON_URL=`, `LITON_TOKEN=`, your own Liton, which
+     follows each box's Feedback tickets, and a token of an operator there:
+     `liton pair` on its machine prints a code, and `liton login <code>`
+     keeps the token in `~/.config/liton/tokens`, beside its address.
 
 Every setting can be overridden from the environment, for automation;
 `aion` alone lists them.
@@ -73,8 +77,17 @@ gives, and your machine must be on it (`tailscale switch`).
 - `customer up` removes any old device of the box's name from the tailnet,
   sets a fresh auth key, builds the box, creates one instance, has kai
   install it, waits for it on the tailnet, writes its host key into
-  `~/.ssh/known_hosts` under `acme-box` and its MagicDNS name, commits and
-  checks it. `--dry-run` builds and shows the plan without creating anything.
+  `~/.ssh/known_hosts` under `acme-box` and its MagicDNS name, commits,
+  hands its Feedback to your Liton as `customer feedback` does, when the
+  `liton` file is there, and checks it. `--dry-run` builds and shows the
+  plan without creating anything.
+- `customer feedback` has your Liton follow the box's Feedback tickets,
+  as the host `acme`, unless it does already: the box's
+  `kai-box-vendor-token` makes a token of its `vendor` role, which keeps
+  it to Feedback, and aion gives it to your Liton (hosts.v1) without
+  printing it. Your Liton then shows them on its Customer feedback Board,
+  and tells each which of its own tickets tracks it, and how it goes. Run
+  it again after the box is rebuilt from scratch.
 - `customer check` reports the box's health and problems (`kai-box-status`),
   its last backup, the latest snapshot's age and its last restore test, and
   exits non-zero on any problem.

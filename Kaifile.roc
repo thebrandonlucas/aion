@@ -33,7 +33,7 @@ roc = |tool| ["roc", "tools/${tool}/main.roc", "--"]
 
 # The released aion, pinned by its sha256: `kai shell aion` puts it on
 # PATH and `kai run aion -- <args>` runs it, with nothing built here.
-release = { system: "x86_64-linux", url: "https://github.com/thebrandonlucas/aion/releases/download/v0.4.0/aion-x86_64-linux", sha256: "7a341ed930e11bfaf0ab6e19843f63ea464f817d893ad54ed27c6902e4b54ea0" }
+release = { system: "x86_64-linux", url: "https://github.com/thebrandonlucas/aion/releases/download/v0.5.0/aion-x86_64-linux", sha256: "f5a82c3e217c6e2c9a1e2c399d10a57bbf06897860663cd195840f54fd540d65" }
 
 # Ubuntu 24.04, the stock image aion creates instances from, for the test VM.
 ubuntu = "https://cloud-images.ubuntu.com/noble/20261017/noble-server-cloudimg-amd64.img"
@@ -65,7 +65,7 @@ kaifile = Std.kaifile([
 		"format",
 		[
 			Use("cli"),
-			Run(["roc", "fmt", "src/aion.roc", "src/Ansi.roc", "src/Config.roc", "src/Customer.roc", "src/KaiBox.roc", "src/Launch.roc", "src/SshKey.roc", "src/TailscaleApi.roc", "src/Vultr.roc", "src/VultrApi.roc", "tools/mock/main.roc", "tools/vm/main.roc"]),
+			Run(["roc", "fmt", "src/aion.roc", "src/Ansi.roc", "src/Config.roc", "src/Customer.roc", "src/KaiBox.roc", "src/Launch.roc", "src/Liton.roc", "src/SshKey.roc", "src/TailscaleApi.roc", "src/Vultr.roc", "src/VultrApi.roc", "tools/mock/main.roc", "tools/vm/main.roc"]),
 		],
 	),
 	# The image, copied out of the store so qemu can use it as a backing file.
