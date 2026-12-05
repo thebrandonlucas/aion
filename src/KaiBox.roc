@@ -12,7 +12,7 @@ import TailscaleApi
 KaiBox := [].{
 	# kai-box at the commit whose client/ skeleton `customer new` copies,
 	# and whose modules the new Kaifile then pins.
-	default_template = "github:thebrandonlucas/kai-box/0f088402e8cc6a51025f8f9679307312744bfa58"
+	default_template = "github:thebrandonlucas/kai-box/165da7494f70e088bb61a88a4d37881b35991ca6"
 
 	# The skeleton's one machine, <slug>-box on the customer's tailnet.
 	machine = "box"
