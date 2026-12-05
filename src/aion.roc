@@ -13,6 +13,8 @@ import pf.Random
 import pf.Stdout
 
 import Ansi
+import KaiBox
+import Config
 import Customer
 import Launch
 import SshKey
@@ -24,29 +26,37 @@ usage = Str.join_with(
 		"Aion - a customer's Kai box on Vultr, installed by kai",
 		"",
 		"Usage:",
-		"  aion customer new <slug> [--tailnet <magicdns-suffix>]",
+		"  aion init                                  settings and the recovery key, once",
+		"  aion customer new <slug> --tailnet <magicdns-suffix>   the repository, every secret set",
+		"  aion customer up <slug> [--dry-run]        install the box (bills from here on)",
+		"  aion customer check <slug>                 its health, backups and restore test",
+		"  aion customer down <slug>                  destroy it and remove its tailnet device",
+		"  aion customer restore <slug> [--dry-run]   a lost box, from its backup",
 		"  aion customer list",
+		"  aion resources                             aion-tagged Vultr instances (read-only)",
+		"",
 		"  aion customer machine new <slug> <machine> [--dry-run]",
 		"  aion customer machine install <slug> <machine> [--to <host[:port]>]",
 		"  aion customer machine destroy <slug> <machine>",
-		"  aion customer restore <slug> <machine> [--dry-run]   a lost box, from its backup",
-		"  aion resources          aion-tagged Vultr instances (read-only)",
 		"",
-		"`machine new` creates a stock Ubuntu instance at once, bills from then on,",
-		"and has kai erase it to install the machine. `install --to` installs on a",
-		"server aion did not create, such as one in the customer's own account.",
-		"Change an installed box with `kai machine switch <machine>` in its repository.",
+		"Change a box with `kai machine switch box` in its repository, and undo it",
+		"with `kai machine rollback box`. `machine install --to` installs on a server",
+		"aion did not create, such as one in the customer's own account.",
 		"",
-		"Environment:",
-		"  VULTR_API_KEY            API key, for machine new and destroy (or in .env)",
-		"  AION_REGION              Vultr region (default: ${Vultr.default_region})",
-		"  AION_PLAN                Vultr plan (default: ${Vultr.default_plan})",
-		"  AION_KAI                 kai to run (default: the 0.0.13 release, through nix run)",
-		"  AION_CLIENTS             where customer repositories live (default: ~/clients)",
-		"  AION_TEMPLATE            the kai-box client skeleton (default: ../kai-box-template/client)",
+		"Settings, from the environment or ~/.config/aion/config (`aion init`):",
+		"  AION_CLIENTS             customer repositories (default: ~/clients)",
+		"  AION_TEMPLATE            kai-box at a commit, or a local client directory",
+		"  AION_PLAN, AION_REGION   Vultr plan and region (default: ${Vultr.default_plan}, ${Vultr.default_region})",
 		"  AION_OPERATOR_KEY        the operator's public key (default: ~/.ssh/id_ed25519.pub)",
-		"  AION_RECOVERY_RECIPIENT  the offline recovery key's age recipient, a second Operator (or in .env)",
-		"  AION_VULTR_URL           API base URL, for a mock (default: ${VultrApi.default_url})",
+		"  AION_RECOVERY_RECIPIENT  the offline recovery key's age recipient",
+		"  AION_VULTR_FILE          VULTR_API_KEY (default: ~/.config/aion/vultr.env)",
+		"  AION_B2_FILE             B2_S3_ENDPOINT, B2_BUCKET, B2_KEY_ID, B2_APP_KEY (b2.env)",
+		"  AION_B2_PREFIX           a path between the bucket and the slug, for rehearsals",
+		"  AION_TAILSCALE_FILE      TS_OAUTH_CLIENT_ID, TS_OAUTH_CLIENT_SECRET (tailscale-oauth)",
+		"  AION_ANTHROPIC_FILE      the boxes' Anthropic key (default: asked for)",
+		"  AION_KAI                 kai to run (default: the 0.0.13 release, through nix run)",
+		"  AION_CONFIG              another settings directory than ~/.config/aion",
+		"  AION_VULTR_URL, AION_TAILSCALE_URL   API base URLs, for tools/mock",
 	],
 	"\n",
 )
@@ -66,7 +76,7 @@ valid_name = |name| {
 		and bytes.all(|byte| is_name_byte(byte) or byte == '-')
 }
 
-env_or! = |name, fallback| Env.var_str!(OsStr.from_str(name)) ?? fallback
+env_or! = |name, fallback| Config.get!(name, fallback)
 
 read_key! = |path| SshKey.canonical(Path.read_utf8!(path)?)
 
@@ -76,60 +86,139 @@ release_kai = ["run", "github:thebrandonlucas/kai/9b0174df172041f00acb5d5387c65a
 
 # Runs kai in a customer's repository, showing its output: AION_KAI if set,
 # or else the release through nix.
-kai! = |directory, argv| {
+kai_command! = |directory, argv| {
 	kai = env_or!("AION_KAI", "")
-	command = if (kai.is_empty()) Cmd.new(OsStr.from_str("nix")).args(strs(release_kai.concat(argv))) else Cmd.new(Path.to_os_str(Path.absolute!(Path.utf8(kai))?)).args(strs(argv))
-	ran = command
-		.cwd(directory)
-		.inherit_stdio()
-		.call!()
-	match ran {
+	command = if (kai.is_empty()) Cmd.new(OsStr.from_str("nix")).args(strs(release_kai.concat(argv))) else Cmd.new(Path.to_os_str(Path.absolute!(Path.utf8(Config.expand!(kai)))?)).args(strs(argv))
+	Ok(command.cwd(directory))
+}
+
+kai! = |directory, argv|
+	match kai_command!(directory, argv)?.inherit_stdio().call!() {
 		Ok(_) => Ok({})
 		Err(_) => Err(KaiFailed(Str.join_with(argv, " ")))
 	}
+
+# Sets the machine's secret `name` to `value`, given on standard input.
+set_secret! = |directory, name, value| {
+	ran = kai_command!(directory, ["secret", "set", KaiBox.machine, name])?.stdin(Bytes(value.to_utf8())).run!()?
+	if ran.status != Exited(0) {
+		_ = Stdout.line!(Str.from_utf8_lossy(ran.stderr_bytes)) ?? {}
+		return Err(KaiFailed("secret set ${KaiBox.machine} ${name}"))
+	}
+	Stdout.line!("  set ${name}")
+}
+
+git! = |directory, argv|
+	match Cmd.new(OsStr.from_str("git")).args(strs(argv)).cwd(directory).inherit_stdio().call!() {
+		Ok(_) => Ok({})
+		Err(_) => Err(GitFailed(Str.join_with(argv, " ")))
+	}
+
+# Commits everything in the customer's repository, if anything changed.
+commit! = |directory, message| {
+	git!(directory, ["add", "-A"])?
+	clean = Cmd.new(OsStr.from_str("git")).args(strs(["diff", "--cached", "--quiet"])).cwd(directory).run!()?.status == Exited(0)
+	if (clean) Ok({}) else git!(directory, ["commit", "--quiet", "-m", message])
 }
 
 show_argv = |argv| Str.join_with(["kai"].concat(argv), " ")
 
 strs = |values| values.map(OsStr.from_str)
 
-# A KEY=value line of the ignored .env, without quotes.
-dotenv_value! = |name| {
-	lines = (Path.read_utf8!(Path.utf8(".env")) ?? "").split_on("\n")
-	match lines.keep_if(|line| line.starts_with("${name}=")) {
-		[line] => Ok(line.drop_prefix("${name}=").trim().drop_prefix("\"").drop_suffix("\""))
-		_ => Err(MissingSetting("set ${name}, in the environment or .env"))
-	}
-}
-
-# The API key from the environment, or else from .env. It is only ever sent
-# in the Authorization header.
+# The API key from the environment, or else from AION_VULTR_FILE. It is
+# only ever sent in the Authorization header.
 auth! = || {
-	token = Env.var_str!(OsStr.from_str("VULTR_API_KEY")) ?? dotenv_value!("VULTR_API_KEY")?
+	token = Config.credential!("VULTR_API_KEY", "AION_VULTR_FILE", "vultr.env")?
 	Ok({ url: env_or!("AION_VULTR_URL", VultrApi.default_url), token })
 }
 
 # The operator's public key: the one the instance is created with for
 # nixos-anywhere, root's on the box, and its first Operator.
-operator_key! = || {
-	home = Env.var_str!(OsStr.from_str("HOME"))?
-	read_key!(Path.utf8(env_or!("AION_OPERATOR_KEY", "${home}/.ssh/id_ed25519.pub")))
-}
+operator_key! = || read_key!(Path.utf8(Config.expand!(env_or!("AION_OPERATOR_KEY", "~/.ssh/id_ed25519.pub"))))
 
 # The offline recovery key's age recipient, every box's second Operator, so
 # its host key and secrets outlive the loss of the operator's own key.
 recovery_recipient! = || {
-	recipient = Env.var_str!(OsStr.from_str("AION_RECOVERY_RECIPIENT")) ?? dotenv_value!("AION_RECOVERY_RECIPIENT")?
+	recipient = env_or!("AION_RECOVERY_RECIPIENT", "")
 	if recipient.starts_with("age1") and !recipient.contains(" ") {
 		Ok(recipient)
 	} else {
-		Err(InvalidRecoveryRecipient("AION_RECOVERY_RECIPIENT must be one age1... recipient, from age-keygen run offline"))
+		Err(InvalidRecoveryRecipient("AION_RECOVERY_RECIPIENT must be one age1... recipient; `aion init` makes one"))
 	}
 }
 
-clients_root! = || {
-	home = Env.var_str!(OsStr.from_str("HOME"))?
-	Ok(Path.utf8(env_or!("AION_CLIENTS", "${home}/clients")))
+clients_root! = || Ok(Path.utf8(Config.expand!(env_or!("AION_CLIENTS", "~/clients"))))
+
+# A new offline recovery key: its private key is printed once, to be kept
+# on paper and nowhere else, and only its recipient is kept.
+new_recovery_key! = || {
+	made = Cmd.new(OsStr.from_str("nix")).args(strs(["shell", "nixpkgs#age", "-c", "age-keygen"])).capture!()?
+	secret = made.split_on("\n").keep_if(|line| line.starts_with("AGE-SECRET-KEY-"))
+	recipient = made.split_on("\n").keep_oks(|line| if (line.starts_with("# public key: ")) Ok(line.drop_prefix("# public key: ").trim()) else Err(NotIt))
+	match (secret, recipient) {
+		([key], [public]) => {
+			Stdout.line!(
+				Str.join_with(
+					[
+						Ansi.yellow("The recovery key, shown once. Write it on paper and keep it offline; aion keeps only its recipient:"),
+						"  ${key}",
+					],
+					"\n",
+				),
+			)?
+			Ok(public)
+		}
+		_ => Err(RecoveryKeyFailed)
+	}
+}
+
+credential_files = [
+	("AION_VULTR_FILE", "vultr.env", "VULTR_API_KEY=... (a sub-user's key, limited to your IP addresses)"),
+	("AION_B2_FILE", "b2.env", "B2_S3_ENDPOINT=, B2_BUCKET=, B2_KEY_ID=, B2_APP_KEY= (a key for the backups bucket alone)"),
+	("AION_TAILSCALE_FILE", "tailscale-oauth", "TS_OAUTH_CLIENT_ID=, TS_OAUTH_CLIENT_SECRET= (an OAuth client with auth_keys and devices:core, tag:kai-box)"),
+]
+
+# Writes ~/.config/aion/config with every setting in effect now, from the
+# environment, an earlier config or the default, making the recovery key
+# if there is none, and says which credential files are missing.
+init! = || {
+	recipient = match recovery_recipient!() {
+		Ok(found) => found
+		Err(_) => new_recovery_key!()?
+	}
+	directory = Path.display(Config.directory!())
+	var $file_settings = []
+	for (setting, file, _) in credential_files {
+		$file_settings = $file_settings.append((setting, env_or!(setting, "${directory}/${file}")))
+	}
+	file_settings = $file_settings
+	Config.write!(
+		[
+			("AION_CLIENTS", env_or!("AION_CLIENTS", "~/clients")),
+			("AION_TEMPLATE", env_or!("AION_TEMPLATE", KaiBox.default_template)),
+			("AION_PLAN", env_or!("AION_PLAN", Vultr.default_plan)),
+			("AION_REGION", env_or!("AION_REGION", Vultr.default_region)),
+			("AION_OPERATOR_KEY", env_or!("AION_OPERATOR_KEY", "~/.ssh/id_ed25519.pub")),
+			("AION_RECOVERY_RECIPIENT", recipient),
+			("AION_ANTHROPIC_FILE", env_or!("AION_ANTHROPIC_FILE", "")),
+		]
+			.concat(file_settings),
+	)?
+	# A Vultr key given in the environment is kept in its file.
+	vultr_file = Config.expand!(env_or!("AION_VULTR_FILE", "${directory}/vultr.env"))
+	vultr_key = Config.env!("VULTR_API_KEY")
+	if !vultr_key.is_empty() and !(Path.exists!(Path.utf8(vultr_file))?) {
+		Config.write_private!(vultr_file, "VULTR_API_KEY=${vultr_key}\n")?
+	}
+	_ = operator_key!()?
+	Stdout.line!(Ansi.green("Wrote ${Path.display(Config.file!())}"))?
+	for (setting, file, contents) in credential_files {
+		path = Config.expand!(env_or!(setting, "${directory}/${file}"))
+		line = if (Path.exists!(Path.utf8(path))?) "  ok       ${path}" else Ansi.yellow("  missing  ${path}: ${contents}, chmod 600")
+		Stdout.line!(line)?
+	}
+	anthropic = env_or!("AION_ANTHROPIC_FILE", "")
+	Stdout.line!(if (anthropic.is_empty()) "  customer new asks for each customer's Anthropic key (or set AION_ANTHROPIC_FILE)" else "  Anthropic key from ${anthropic}")
 }
 
 customer_new! = |slug, tailnet| {
@@ -143,25 +232,36 @@ customer_new! = |slug, tailnet| {
 	if Path.exists!(directory)? {
 		return Err(CustomerExists(Path.display(directory)))
 	}
-	skeleton = Path.utf8(env_or!("AION_TEMPLATE", "../kai-box-template/client"))
-	Customer.create!(skeleton, directory, { name: slug, root_keys: [operator], operators: [operator, recovery], tailnet })?
-	initialized = Cmd.new(OsStr.from_str("git")).args(strs(["init", "--quiet"])).cwd(directory).inherit_stdio().call!()
-	if initialized.is_err() {
-		return Err(GitInitFailed(Path.display(directory)))
+	# Every credential the box's secrets need, before anything is made.
+	_ = KaiBox.restic_env!(slug)?
+	_ = KaiBox.tailscale!(slug)?
+	skeleton = Customer.skeleton!(env_or!("AION_TEMPLATE", KaiBox.default_template), Config.expand!)?
+	Customer.create!(skeleton.path, directory, { name: slug, root_keys: [operator], operators: [operator, recovery], tailnet })?
+	Customer.pin_template!(directory, skeleton.source, skeleton.rev)?
+	git!(directory, ["init", "--quiet"])?
+	made = match make_customer_secrets!(slug, directory) {
+		Ok(kept) => kept
+		Err(error) => {
+			_ = Stdout.line!(Ansi.red("Setting the secrets failed; delete ${Path.display(directory)} and run `aion customer new` again.")) ?? {}
+			return Err(error)
+		}
 	}
-	tailnet_step = if (tailnet.is_empty()) ["  0. write the customer's tailnet, its MagicDNS suffix such as tail1234.ts.net, to aion/tailnet"] else []
+	commit!(directory, "Create ${slug} from kai-box ${skeleton.rev}")?
 	Stdout.line!(
 		Str.join_with(
-			[Ansi.green("Created customer ${slug} in ${Path.display(directory)}"), "Next, there:"]
-				.concat(tailnet_step)
-				.concat([
-					"  1. work through ONBOARDING.md: the tailnet, then each secret with `kai secret set box ...`",
-					"  2. kai update",
-					"  3. aion customer machine new ${slug} box",
-				]),
+			[Ansi.green("Created customer ${slug} in ${Path.display(directory)}, with every secret set"), Ansi.yellow("Keep these in your password manager; they are shown once:")]
+				.concat(made.map(|(label, value)| "  ${label}: ${value}"))
+				.concat(["Next: aion customer up ${slug}"]),
 			"\n",
 		),
 	)
+}
+
+# Locks the new repository's inputs, which `kai secret set` needs, then
+# makes and sets every secret its Kaifile declares.
+make_customer_secrets! = |slug, directory| {
+	kai!(directory, ["update"])?
+	KaiBox.make_secrets!(slug, directory, |name, value| set_secret!(directory, name, value))
 }
 
 customer_list! = || {
@@ -385,104 +485,187 @@ install! = |slug, machine, target| {
 	host = "${host_name(slug, machine)}.${Customer.tailnet!(directory)?}"
 	Stdout.line!(Ansi.heading("Installed; waiting for ${host} on the tailnet"))?
 	wait_for_tailnet!(directory, machine, host, 1)?
-	Stdout.line!(
-		Str.join_with(
-			[
-				Ansi.green("${slug}'s ${machine} runs at root@${host}"),
-				"  commit ${Path.display(directory)}: machines/, secrets/ and aion/ record the install",
-				"  kai machine switch ${machine}     there, after changing the Kaifile",
-				"  aion customer machine destroy ${slug} ${machine}",
-			],
-			"\n",
-		),
-	)
+	Stdout.line!(Ansi.green("${slug}'s ${machine} runs at root@${host}"))
 }
 
-# Whether the tailscale-authkey secret is new since `machine` was last
-# installed, by git: changed and not yet committed, or committed after the
-# last commit of aion/machines/<machine>.json. The key that installed a box
-# joined once and joins nothing again.
-authkey_renewed! = |directory, machine| {
-	key = "secrets/${machine}/tailscale-authkey.age"
-	git = |argv| Cmd.new(OsStr.from_str("git")).args(strs(argv)).cwd(directory)
-	if !(git(["status", "--porcelain", "--", key]).capture!()?.trim().is_empty()) {
-		return Ok(Bool.True)
-	}
-	installed = git(["log", "-1", "--diff-filter=AM", "--format=%H", "--", "aion/machines/${machine}.json"]).capture!()?.trim()
-	set = git(["log", "-1", "--format=%H", "--", key]).capture!()?.trim()
-	if installed.is_empty() or set.is_empty() {
-		return Ok(Bool.True)
-	}
-	Ok(git(["merge-base", "--is-ancestor", set, installed]).run!()?.status != Exited(0))
-}
-
-# "12m 5s", for an operator timing a restore.
+# "12m 5s", for an operator timing an install or a restore.
 minutes = |duration| {
 	seconds = Duration.to_seconds(duration)
 	"${U64.to_str(seconds // 60)}m ${U64.to_str(seconds % 60)}s"
 }
 
-# Rebuilds a lost box: a new instance installed as `machine new` does, with
-# the same host key and secrets, then kai-box-restore puts the latest of
-# the box's own backups back, with the box's own secrets.
-restore! = |slug, machine, dry_run| {
-	check_machine_name(slug, machine)?
+# A customer's box: its repository and its names on the tailnet.
+box_of! = |slug| {
 	directory = customer_directory!(slug)?
-	if Path.exists!(Customer.machine_path(directory, machine))? {
-		return Err(MachineExists("aion/machines/${machine}.json says the old instance exists; `aion customer machine destroy ${slug} ${machine}` first, or delete the file if Vultr no longer has it"))
+	host = KaiBox.host(slug)
+	Ok({ directory, host, fqdn: "${host}.${Customer.tailnet!(directory)?}" })
+}
+
+# Writes the box's host key, kept in its repository, into
+# ~/.ssh/known_hosts under both its names, replacing any older entry for
+# them, so a new box under an old name needs no `ssh-keygen -R`.
+trust_box! = |box| {
+	public = Path.read_utf8!(Path.join(box.directory, "secrets/hosts/${KaiBox.machine}.pub"))?
+	key = Str.join_with(public.trim().split_on(" ").take_first(2), " ")
+	known = Config.expand!("~/.ssh/known_hosts")
+	for name in [box.host, box.fqdn] {
+		_ = Cmd.new(OsStr.from_str("ssh-keygen")).args(strs(["-R", name, "-f", known])).run!()
 	}
-	if !authkey_renewed!(directory, machine)? {
-		return Err(UsedAuthKey("the tailscale-authkey secret is the one ${machine} was installed with, which joins only once; make a new pre-approved key tagged tag:kai-box and set it with `kai secret set ${machine} tailscale-authkey` in ${Path.display(directory)}"))
+	script = "mkdir -p \"$(dirname \"$2\")\" && printf '%s\\n' \"$1\" >> \"$2\""
+	_ = Cmd.new(OsStr.from_str("sh")).args(strs(["-c", script, "sh", "${box.host},${box.fqdn} ${key}", known])).run!()?
+	Ok({})
+}
+
+# Runs `command` on the box as root and gives back what it printed.
+on_box! = |box, command|
+	Cmd.new(OsStr.from_str("ssh"))
+		.args(strs(box_ssh_options!(box.directory, KaiBox.machine)?.concat(["root@${box.fqdn}", command])))
+		.capture!()
+
+# Mints a fresh single-use key into the repository and removes any device
+# left on the tailnet under the box's name, before a new box joins.
+prepare_tailnet! = |slug, box| {
+	auth = KaiBox.tailscale!(slug)?
+	removed = KaiBox.remove_devices!(box.fqdn, auth)?
+	if removed > 0 {
+		Stdout.line!("removed ${U64.to_str(removed)} old ${box.host} device(s) from the tailnet")?
 	}
-	host = "${host_name(slug, machine)}.${Customer.tailnet!(directory)?}"
-	restore_argv = ["root@${host}", "kai-box-restore", "latest"]
-	if !dry_run {
-		_ = check_tailnet!(directory)?
-		status = Cmd.new(OsStr.from_str("tailscale")).args(strs(["status", "--json"])).capture!() ?? ""
-		if status.contains("\"DNSName\": \"${host}.\"") {
-			return Err(OldDeviceOnTailnet("remove the dead ${host_name(slug, machine)} from the customer's tailnet in its admin console (Machines), or the new box joins as ${host_name(slug, machine)}-1"))
-		}
+	set_secret!(box.directory, "tailscale-authkey", KaiBox.mint_key!(slug)?)
+}
+
+refuse_if_running! = |slug, box|
+	if Path.exists!(Customer.machine_path(box.directory, KaiBox.machine))? {
+		Err(MachineExists("aion/machines/${KaiBox.machine}.json records a running box; `aion customer down ${slug}` first"))
+	} else {
+		Ok({})
 	}
-	started = Monotonic.now!()
-	machine_new!(slug, machine, dry_run)?
+
+# Installs the customer's box on a new instance: a fresh tailnet key, the
+# build, the instance, kai's install and the tailnet join, then the host
+# key trusted, a commit and a check.
+up! = |slug, dry_run| {
+	box = box_of!(slug)?
+	refuse_if_running!(slug, box)?
 	if dry_run {
-		return Stdout.line!(
-			Str.join_with(
-				[
-					"Before the real run, remove the dead ${host_name(slug, machine)} from the customer's tailnet in its admin console.",
-					"After the install, restore would run: ssh ${Str.join_with(restore_argv, " ")}",
-				],
-				"\n",
-			),
-		)
+		return machine_new!(slug, KaiBox.machine, Bool.True)
 	}
-	Stdout.line!(Ansi.heading("Restoring the latest backup on ${host}"))?
-	restored = Cmd.new(OsStr.from_str("ssh")).args(strs(box_ssh_options!(directory, machine)?.concat(restore_argv))).inherit_stdio().call!()
+	_ = check_tailnet!(box.directory)?
+	started = Monotonic.now!()
+	prepare_tailnet!(slug, box)?
+	machine_new!(slug, KaiBox.machine, Bool.False)?
+	trust_box!(box)?
+	commit!(box.directory, "Install the box")?
+	Stdout.line!(Ansi.green("${slug}'s box is up in ${minutes(Monotonic.elapsed!(started))}"))?
+	check!(slug)
+}
+
+# Destroys the box's instance, removes its device from the tailnet and
+# commits.
+down! = |slug| {
+	box = box_of!(slug)?
+	if Path.exists!(Customer.machine_path(box.directory, KaiBox.machine))? {
+		destroy_instance!(box.directory, KaiBox.machine)?
+	}
+	removed = KaiBox.remove_devices!(box.fqdn, KaiBox.tailscale!(slug)?)?
+	commit!(box.directory, "Take the box down")?
+	Stdout.line!(Ansi.green("${slug}'s box is down; ${U64.to_str(removed)} device(s) removed from the tailnet"))
+}
+
+# Rebuilds a lost box: installed as `up` does, with the same host key and
+# secrets, then kai-box-restore puts the latest of the box's own backups
+# back with the box's own secrets.
+restore! = |slug, dry_run| {
+	box = box_of!(slug)?
+	refuse_if_running!(slug, box)?
+	restore_command = "kai-box-restore latest"
+	if dry_run {
+		machine_new!(slug, KaiBox.machine, Bool.True)?
+		return Stdout.line!("After the install, restore would run on root@${box.fqdn}: ${restore_command}")
+	}
+	_ = check_tailnet!(box.directory)?
+	started = Monotonic.now!()
+	prepare_tailnet!(slug, box)?
+	machine_new!(slug, KaiBox.machine, Bool.False)?
+	trust_box!(box)?
+	Stdout.line!(Ansi.heading("Restoring the latest backup on ${box.fqdn}"))?
+	restored = Cmd.new(OsStr.from_str("ssh")).args(strs(box_ssh_options!(box.directory, KaiBox.machine)?.concat(["root@${box.fqdn}", restore_command]))).inherit_stdio().call!()
 	if restored.is_err() {
-		_ = Stdout.line!(Ansi.red("The restore failed on the installed box. Retry with `ssh ${Str.join_with(restore_argv, " ")}`.")) ?? {}
-		return Err(RestoreFailed(host))
+		_ = Stdout.line!(Ansi.red("The restore failed on the installed box. Retry with `ssh root@${box.fqdn} ${restore_command}`.")) ?? {}
+		return Err(RestoreFailed(box.fqdn))
+	}
+	commit!(box.directory, "Restore the box from its backup")?
+	Stdout.line!(Ansi.green("Restored ${slug}'s box in ${minutes(Monotonic.elapsed!(started))}"))?
+	check!(slug)
+}
+
+# The box's latest snapshot's age in whole hours, computed on the box.
+snapshot_age = "t=$(restic-b2 snapshots --json --latest 1 2>/dev/null | grep -o '\"time\":\"[^\"]*\"' | head -1 | cut -d'\"' -f4); [ -n \"$t\" ] && echo $(( ($(date +%s) - $(date -d \"$t\" +%s)) / 3600 ))"
+
+# Says how the box is and fails if anything is wrong: on the tailnet,
+# kai-box-status's health and problems, the last backup and restore test,
+# and the latest snapshot's age.
+check! = |slug| {
+	box = box_of!(slug)?
+	if on_box!(box, "true").is_err() {
+		return Err(BoxUnreachable("root@${box.fqdn} does not answer over the tailnet; see `tailscale status`"))
+	}
+	decoded : Try(KaiBox.Health, _)
+	decoded = Json.parse(on_box!(box, "kai-box-status")?)
+	status = decoded?
+	read_run! = |name| {
+		run : Try(KaiBox.Run, _)
+		run = Json.parse(on_box!(box, "cat /var/lib/kai/status.d/${name}.json 2>/dev/null")?)
+		run
+	}
+	backup = read_run!("backup-b2")
+	restore_test = read_run!("restore-test-b2")
+	hours = match on_box!(box, snapshot_age) {
+		Ok(text) => U64.from_str(text.trim()).map_err(|_| NoSnapshot)
+		Err(_) => Err(NoSnapshot)
+	}
+	snapshot = match hours {
+		Ok(h) => "${U64.to_str(h)} hours old"
+		Err(_) => "none yet"
+	}
+	show_run = |run| match run {
+		Ok(r) => "${r.result} at ${r.time}"
+		Err(_) => "none yet"
 	}
 	Stdout.line!(
 		Str.join_with(
 			[
-				Ansi.green("Restored ${slug}'s ${machine} in ${minutes(Monotonic.elapsed!(started))}"),
-				"  ssh root@${host} kai-box-status     its services, backups and problems",
-				"  commit ${Path.display(directory)}: aion/ records the new instance",
+				"${box.host}: ${status.health} on ${box.fqdn}",
+				"  last backup:       ${show_run(backup)}",
+				"  latest snapshot:   ${snapshot}",
+				"  last restore test: ${show_run(restore_test)}",
 			],
 			"\n",
 		),
-	)
+	)?
+	problems = KaiBox.problems(status, backup, restore_test, hours)
+	if problems.is_empty() {
+		return Stdout.line!(Ansi.green("  no problems"))
+	}
+	for problem in problems {
+		Stdout.line!(Ansi.red("  ${problem}"))?
+	}
+	Err(BoxUnhealthy(slug))
 }
 
-destroy! = |slug, machine| {
-	directory = customer_directory!(slug)?
+# Deletes the machine's instance and forgets it once Vultr confirms.
+destroy_instance! = |directory, machine| {
 	state = Customer.read_machine!(directory, machine)?
 	if state.id.is_empty() {
 		return Err(NoInstanceId("${machine} has no instance id; look for tag ${state.operation_tag} in Vultr"))
 	}
 	VultrApi.delete_instance!(state.id, auth!()?)?
 	Customer.forget_machine!(directory, machine)?
-	Stdout.line!("deleted instance ${state.id}; remove ${host_name(slug, machine)} from the customer's tailnet in its admin console")
+	Stdout.line!("deleted instance ${state.id}")
+}
+
+destroy! = |slug, machine| {
+	destroy_instance!(customer_directory!(slug)?, machine)?
+	Stdout.line!("remove ${host_name(slug, machine)} from the customer's tailnet in its admin console, or use `aion customer down`")
 }
 
 # aion-tagged instances as Vultr reports them; reads only.
@@ -500,16 +683,21 @@ resources! = || {
 main! = |args| {
 	arguments = args.map(OsStr.display)
 	match arguments {
-		["customer", "new", slug] => customer_new!(slug, "")
+		["customer", "new", slug] => Err(NoTailnet("name the customer's tailnet: aion customer new ${slug} --tailnet <magicdns-suffix>"))
 		["customer", "new", slug, "--tailnet", tailnet] => customer_new!(slug, tailnet)
+		["init"] => init!()
 		["customer", "list"] => customer_list!()
 		["customer", "machine", "new", slug, machine] => machine_new!(slug, machine, Bool.False)
 		["customer", "machine", "new", slug, machine, "--dry-run"] => machine_new!(slug, machine, Bool.True)
 		["customer", "machine", "install", slug, machine] => install!(slug, machine, "")
 		["customer", "machine", "install", slug, machine, "--to", target] => install!(slug, machine, target)
 		["customer", "machine", "destroy", slug, machine] => destroy!(slug, machine)
-		["customer", "restore", slug, machine] => restore!(slug, machine, Bool.False)
-		["customer", "restore", slug, machine, "--dry-run"] => restore!(slug, machine, Bool.True)
+		["customer", "up", slug] => up!(slug, Bool.False)
+		["customer", "up", slug, "--dry-run"] => up!(slug, Bool.True)
+		["customer", "check", slug] => check!(slug)
+		["customer", "down", slug] => down!(slug)
+		["customer", "restore", slug] => restore!(slug, Bool.False)
+		["customer", "restore", slug, "--dry-run"] => restore!(slug, Bool.True)
 		["resources"] => resources!()
 		_ => Stdout.line!(usage)
 	}

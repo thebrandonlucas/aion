@@ -3,7 +3,7 @@
 Vultr := [].{
 	default_region = "atl"
 
-	default_plan = "vc2-4c-8gb"
+	default_plan = "vc2-2c-4gb"
 
 	# Ubuntu 24.04 LTS x64, from GET /v2/os. Any Linux would do: kai's
 	# install replaces it.

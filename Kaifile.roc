@@ -31,12 +31,19 @@ install = Str.join_with(
 
 roc = |tool| ["roc", "tools/${tool}/main.roc", "--"]
 
+# The released aion, pinned by its sha256: `kai shell aion` puts it on
+# PATH and `kai run aion -- <args>` runs it, with nothing built here.
+release = { system: "x86_64-linux", url: "https://github.com/thebrandonlucas/aion/releases/download/v0.4.0/aion-x86_64-linux", sha256: "7a341ed930e11bfaf0ab6e19843f63ea464f817d893ad54ed27c6902e4b54ea0" }
+
 # Ubuntu 24.04, the stock image aion creates instances from, for the test VM.
 ubuntu = "https://cloud-images.ubuntu.com/noble/20261017/noble-server-cloudimg-amd64.img"
 
 kaifile = Std.kaifile([
 	Name("aion"),
 	Overlay("roc", "github:roc-lang/roc-overlay/0563d2a0ba55a751449c54058328832309b0f3a1"),
+	Fetch("aion", [release]),
+	# The release has a binary for x86_64 Linux alone.
+	FetchUnavailable("aion", ["aarch64-linux"]),
 	FetchAll("ubuntu-noble", { url: ubuntu, sha256: "04e8f2461a16a44e78a370284471f29616cdd9baf1893df25807b71f985b6c94" }),
 	Environment(
 		"cli",
@@ -46,6 +53,9 @@ kaifile = Std.kaifile([
 		],
 	),
 	Environment("vm", [Overlays(["roc"]), Tools(["rocpkgs.nightly-2026-10-21-5349569", "qemu_kvm", "cloud-utils", "coreutils"])]),
+	Environment("aion", [Tools(["aion"])]),
+	Shell("aion", [Use("aion")]),
+	Task("aion", [Use("aion"), Run(["aion"])]),
 	Task("build", [Use("cli"), Run(build)]),
 	Task("install", [Use("cli"), Run(["sh", "-c", install, "install"])]),
 	Task("check", [Use("cli"), Run(["roc", "check", "src/aion.roc"])]),
@@ -55,11 +65,13 @@ kaifile = Std.kaifile([
 		"format",
 		[
 			Use("cli"),
-			Run(["roc", "fmt", "src/aion.roc", "src/Ansi.roc", "src/Customer.roc", "src/Launch.roc", "src/SshKey.roc", "src/Vultr.roc", "src/VultrApi.roc", "tools/vm/main.roc"]),
+			Run(["roc", "fmt", "src/aion.roc", "src/Ansi.roc", "src/Config.roc", "src/Customer.roc", "src/KaiBox.roc", "src/Launch.roc", "src/SshKey.roc", "src/TailscaleApi.roc", "src/Vultr.roc", "src/VultrApi.roc", "tools/mock/main.roc", "tools/vm/main.roc"]),
 		],
 	),
 	# The image, copied out of the store so qemu can use it as a backing file.
 	Build("ubuntu-image", [Use("vm"), Inputs(["ubuntu-noble"]), Run(["sh", "-c", "cp --no-preserve=mode \"$KAI_INPUTS/ubuntu-noble\" image.img"]), Output("image.img")]),
 	Task("vm-start", [Use("vm"), Run(roc("vm").concat(["start", ".aion/ubuntu-image"]))]),
 	Task("vm-stop", [Use("vm"), Run(roc("vm").concat(["stop"]))]),
+	# Stand-ins for the Vultr and Tailscale APIs on 127.0.0.1:8099; see tools/mock.
+	Task("mock", [Use("cli"), Run(roc("mock").concat(["8099"]))]),
 ])
