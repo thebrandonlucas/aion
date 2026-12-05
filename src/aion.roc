@@ -582,7 +582,7 @@ feedback! = |slug| {
 	target = "https://${box.fqdn}"
 	existing = Liton.host!(slug, auth)?
 	match existing {
-		Ok({ status: Online, target: followed, .. }) if followed == target =>
+		Ok(host) if host.target == target and Liton.following(host) =>
 			return Stdout.line!("${auth.url} follows ${slug}'s Feedback already")
 		_ => {}
 	}

@@ -40,6 +40,15 @@ Liton := [].{
 		}
 	}
 
+	# Whether the builders' Liton follows `host` with a token that works, or
+	# hasn't asked it yet, as just after it was added.
+	following : Host -> Bool
+	following = |host|
+		match host.status {
+			Online | Connecting => Bool.True
+			_ => Bool.False
+		}
+
 	# The host called `name`, or `NoHost` if the builders' Liton has none.
 	host! = |name, auth|
 		match call!("hosts", "\"ListHosts\"", auth)? {
