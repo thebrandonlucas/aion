@@ -21,7 +21,7 @@ any directory. See `docs/v0.4.md`.
    ```sh
    nix profile add github:thebrandonlucas/kai/9b0174df172041f00acb5d5387c65af96cd9950a
    mkdir -p ~/.local/bin
-   curl -fL -o ~/.local/bin/aion https://github.com/thebrandonlucas/aion/releases/download/v0.4.0/aion-x86_64-linux
+   curl -fL -o ~/.local/bin/aion https://github.com/thebrandonlucas/aion/releases/download/v0.5.0/aion-x86_64-linux
    chmod +x ~/.local/bin/aion
    ```
 
