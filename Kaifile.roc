@@ -65,7 +65,7 @@ kaifile = Std.kaifile([
 		"format",
 		[
 			Use("cli"),
-			Run(["roc", "fmt", "src/aion.roc", "src/Ansi.roc", "src/Config.roc", "src/Customer.roc", "src/KaiBox.roc", "src/Launch.roc", "src/SshKey.roc", "src/TailscaleApi.roc", "src/Vultr.roc", "src/VultrApi.roc", "tools/mock/main.roc", "tools/vm/main.roc"]),
+			Run(["roc", "fmt", "src/aion.roc", "src/Ansi.roc", "src/Config.roc", "src/Customer.roc", "src/KaiBox.roc", "src/Launch.roc", "src/Liton.roc", "src/SshKey.roc", "src/TailscaleApi.roc", "src/Vultr.roc", "src/VultrApi.roc", "tools/mock/main.roc", "tools/vm/main.roc"]),
 		],
 	),
 	# The image, copied out of the store so qemu can use it as a backing file.
