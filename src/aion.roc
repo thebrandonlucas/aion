@@ -485,17 +485,7 @@ install! = |slug, machine, target| {
 	host = "${host_name(slug, machine)}.${Customer.tailnet!(directory)?}"
 	Stdout.line!(Ansi.heading("Installed; waiting for ${host} on the tailnet"))?
 	wait_for_tailnet!(directory, machine, host, 1)?
-	Stdout.line!(
-		Str.join_with(
-			[
-				Ansi.green("${slug}'s ${machine} runs at root@${host}"),
-				"  commit ${Path.display(directory)}: machines/, secrets/ and aion/ record the install",
-				"  kai machine switch ${machine}     there, after changing the Kaifile",
-				"  aion customer machine destroy ${slug} ${machine}",
-			],
-			"\n",
-		),
-	)
+	Stdout.line!(Ansi.green("${slug}'s ${machine} runs at root@${host}"))
 }
 
 # "12m 5s", for an operator timing an install or a restore.
@@ -609,7 +599,7 @@ restore! = |slug, dry_run| {
 }
 
 # The box's latest snapshot's age in whole hours, computed on the box.
-snapshot_age = "t=$(restic-b2 snapshots --json --latest 1 | grep -o '\"time\":\"[^\"]*\"' | head -1 | cut -d'\"' -f4); [ -n \"$t\" ] && echo $(( ($(date +%s) - $(date -d \"$t\" +%s)) / 3600 ))"
+snapshot_age = "t=$(restic-b2 snapshots --json --latest 1 2>/dev/null | grep -o '\"time\":\"[^\"]*\"' | head -1 | cut -d'\"' -f4); [ -n \"$t\" ] && echo $(( ($(date +%s) - $(date -d \"$t\" +%s)) / 3600 ))"
 
 # Says how the box is and fails if anything is wrong: on the tailnet,
 # kai-box-status's health and problems, the last backup and restore test,
